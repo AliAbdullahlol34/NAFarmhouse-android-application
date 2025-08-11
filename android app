@@ -1,0 +1,2068 @@
+import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'firebase_options.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:intl/intl.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:syncfusion_flutter_charts/charts.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
+  runApp(MyApp());
+}
+
+class MyApp extends StatelessWidget {
+  final Color primaryGreen = Color(0xFF007F3E);
+
+  @override
+  Widget build(BuildContext context) {
+    Widget remainingButton = ElevatedButton(
+      onPressed: () {
+        // TODO: Implement logic to add remaining amount to net revenue
+      },
+      child: Text('Remaining amount received?'),
+    );
+
+    return MaterialApp(
+      title: 'NA Farmhouse Admin',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        primaryColor: primaryGreen,
+        colorScheme: ColorScheme.fromSeed(seedColor: primaryGreen),
+        textTheme: GoogleFonts.poppinsTextTheme(Theme.of(context).textTheme),
+        inputDecorationTheme: InputDecorationTheme(
+          focusedBorder: OutlineInputBorder(
+            borderSide: BorderSide(color: primaryGreen),
+          ),
+          labelStyle: TextStyle(color: primaryGreen),
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primaryGreen,
+            foregroundColor: Colors.white,
+          ),
+        ),
+      ),
+      home: LoginScreen(),
+    );
+  }
+}
+
+/// --------------------------- Login Screen ---------------------------
+class LoginScreen extends StatefulWidget {
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final emailController = TextEditingController();
+  final passwordController = TextEditingController();
+  bool isLoading = false;
+
+  Future<void> login() async {
+    setState(() => isLoading = true);
+    try {
+      final email = emailController.text.trim();
+      final password = passwordController.text.trim();
+
+      await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Login successful")),
+      );
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (context) => AdminPanelScreen()),
+      );
+    } on FirebaseAuthException catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Login failed: ${e.message}")),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("An unexpected error occurred.")),
+      );
+    } finally {
+      setState(() => isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.grey.shade100,
+      body: Center(
+        child: Container(
+          padding: EdgeInsets.all(24),
+          width: 420,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            boxShadow: [BoxShadow(blurRadius: 20, color: Colors.black12)],
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                  'assets/images/NAfarmhouse.png',
+                  width: 220,
+                  height: 120,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (c, e, st) {
+                    return Container(
+                      width: 220,
+                      height: 120,
+                      color: Colors.white24,
+                      child: Center(
+                          child:
+                          Icon(Icons.image_not_supported, color: Colors.grey.shade400)),
+                    );
+                  },
+                ),
+              ),
+              SizedBox(height: 24),
+              TextField(
+                controller: emailController,
+                decoration: InputDecoration(
+                  labelText: "Email",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              SizedBox(height: 12),
+              TextField(
+                controller: passwordController,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: "Password",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              SizedBox(height: 18),
+              isLoading
+                  ? CircularProgressIndicator()
+                  : ElevatedButton(
+                onPressed: login,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 40, vertical: 14),
+                  child: Text(
+                    "Login",
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// --------------------------- Admin Panel ---------------------------
+class AdminPanelScreen extends StatefulWidget {
+  @override
+  State<AdminPanelScreen> createState() => _AdminPanelScreenState();
+}
+
+class _AdminPanelScreenState extends State<AdminPanelScreen> {
+  final Color primaryGreen = Color(0xFF007F3E);
+  int selectedTabIndex = 0;
+
+  // Dashboard stats
+  int totalBookings = 0;
+  int availableSlots = 0;
+  int upcomingBookings = 0;
+  int collectedRevenue = 0;
+  bool isLoading = true;
+
+  final List<Map<String, dynamic>> tabs = [
+    {'icon': Icons.dashboard, 'label': 'Dashboard'},
+    {'icon': Icons.calendar_month, 'label': 'Calendar View'},
+    {'icon': Icons.info, 'label': 'Booking Details'},
+    {'icon': Icons.book_online, 'label': 'Manual Bookings'},
+    {'icon': Icons.analytics, 'label': 'Analytics'},
+    {'icon': Icons.settings, 'label': 'Settings'},
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    fetchDashboardData();
+  }
+
+  Future<void> fetchDashboardData() async {
+    int bookings = 0;
+    int availableSessionCount = 0; // count of all future available sessions
+    int ongoing = 0;
+    double revenue = 0;
+
+    try {
+      final now = DateTime.now();
+      final todayDateOnly = DateTime(now.year, now.month, now.day);
+
+      // Availablity Collection
+      final availabilitySnapshot =
+      await FirebaseFirestore.instance.collection('Availablity').get();
+
+      for (var doc in availabilitySnapshot.docs) {
+        final data = doc.data();
+        final dateStr = doc.id;
+        final date = DateTime.tryParse(dateStr);
+        if (date == null) continue;
+
+        final isToday = date.year == now.year &&
+            date.month == now.month &&
+            date.day == now.day;
+
+        // AM Session
+        if ((data['AM'] ?? '') == 'Available') {
+          if (date.isAfter(todayDateOnly) || (isToday && now.hour < 12)) {
+            availableSessionCount++;
+          }
+        }
+
+        // PM Session
+        if ((data['PM'] ?? '') == 'Available') {
+          if (date.isAfter(todayDateOnly) || (isToday && now.hour < 18)) {
+            availableSessionCount++;
+          }
+        }
+      }
+
+      // Booking Details Collection
+      final bookingSnapshot =
+      await FirebaseFirestore.instance.collection('Booking Details').get();
+
+      for (var doc in bookingSnapshot.docs) {
+        final data = doc.data();
+        final status = data['Status'] ?? '';
+        final reviewStatus = data['ReviewStatus'] ?? '';
+        final advancePaid = data['AdvancePaid'] ?? false;
+        final advanceAmount = (data['advanceAmount'] ?? 0).toDouble();
+        final remainingAmount = (data['remainingAmount'] ?? 0).toDouble();
+        final remainingReceived = data['remainingReceived'] ?? 'No';
+        final dateStr = data['selectedDate'] ?? '';
+
+        if (status == 'Approved' && reviewStatus == 'Approved') {
+          bookings++;
+
+          if (advancePaid == true) {
+            revenue += advanceAmount;
+          }
+
+          if (remainingReceived.toString().toLowerCase() == 'yes') {
+            revenue += remainingAmount;
+          }
+
+          try {
+            final bookingDate = DateFormat('yyyy-MM-dd').parse(dateStr);
+            if (!bookingDate.isBefore(DateTime.now())) {
+              ongoing++;
+            }
+          } catch (_) {}
+        }
+      }
+
+      setState(() {
+        totalBookings = bookings;
+        availableSlots = availableSessionCount; // updated value
+        collectedRevenue = revenue.toInt();
+        upcomingBookings = ongoing;
+        isLoading = false;
+      });
+    } catch (e) {
+      print("Error fetching dashboard data: $e");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Row(
+        children: [
+          _buildSidebar(),
+          Expanded(
+            child: Column(
+              children: [
+                _buildTopBar(),
+                Expanded(
+                  child: getSelectedTabWidget(selectedTabIndex),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSidebar() {
+    return Container(
+      width: 260,
+      color: primaryGreen,
+      child: Column(
+        children: [
+          DrawerHeader(
+            decoration: BoxDecoration(color: Color(0xFF4CAF50)),
+            child: Center(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                  'assets/images/NAfarmhouse.png',
+                  width: 200,
+                  height: 110,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (context, error, stackTrace) {
+                    return Container(
+                      width: 200,
+                      height: 110,
+                      color: Colors.white24,
+                      child: Center(
+                          child:
+                          Icon(Icons.image_not_supported, color: Colors.white54)),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+          for (int i = 0; i < tabs.length; i++)
+            _buildSidebarItem(
+              icon: tabs[i]['icon'],
+              label: tabs[i]['label'],
+              index: i,
+              onTap: () => setState(() => selectedTabIndex = i),
+            ),
+          Spacer(),
+          Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Text(
+              "Logged in as: ${FirebaseAuth.instance.currentUser?.email ?? 'Admin'}",
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ),
+          SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopBar() {
+    return Container(
+      height: 72,
+      color: Colors.grey.shade100,
+      padding: EdgeInsets.symmetric(horizontal: 24),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            tabs[selectedTabIndex]['label'],
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryGreen,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              await FirebaseAuth.instance.signOut();
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (context) => LoginScreen()),
+              );
+            },
+            icon: Icon(Icons.logout),
+            label: Text('Logout'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget getSelectedTabWidget(int index) {
+    switch (index) {
+      case 0:
+        return buildDashboard();
+      case 1:
+        return CalendarTab();
+      case 2:
+        return BookingDetailsTab();
+      case 3:
+        return ManualBookingsTab();  // New tab
+      case 4:
+        return AnalyticsTab();
+      default:
+        return Center(
+          child: Text(
+            'You are viewing: ${tabs[selectedTabIndex]['label']}',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w500),
+          ),
+        );
+    }
+  }
+
+  Widget buildDashboard() {
+    if (isLoading) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text("Loading Details...", style: TextStyle(fontSize: 16)),
+          ],
+        ),
+      );
+    }
+
+    // Larger cards and more spacing as requested
+    return Padding(
+      padding: const EdgeInsets.all(18.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 18,
+            runSpacing: 18,
+            children: [
+              dashboardCardLarge("Total Bookings", "$totalBookings"),
+              dashboardCardLarge("Available Sessions", "$availableSlots"),
+              dashboardCardLarge("Collected Revenue", "PKR $collectedRevenue"),
+              dashboardCardLarge("Upcoming Bookings", "$upcomingBookings"),
+            ],
+          ),
+          SizedBox(height: 30),
+          Wrap(
+            spacing: 16,
+            children: [
+              shortcutButton("Add Booking", Icons.add, () {}),
+              shortcutButton("View Availability", Icons.calendar_today, () {
+                setState(() => selectedTabIndex = 1);
+              }),
+              shortcutButton("View All Bookings", Icons.list, () {
+                setState(() => selectedTabIndex = 2);
+              }),
+            ],
+          )
+        ],
+      ),
+    );
+  }
+
+  Widget dashboardCardLarge(String title, String value) {
+    return Container(
+      width: 260,
+      padding: EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 10)],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: TextStyle(color: Colors.grey.shade600)),
+          SizedBox(height: 12),
+          Text(
+            value,
+            style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: primaryGreen),
+          )
+        ],
+      ),
+    );
+  }
+
+  Widget shortcutButton(String label, IconData icon, VoidCallback onTap) {
+    return ElevatedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon),
+      label: Text(label),
+      style: ElevatedButton.styleFrom(
+        padding: EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+        textStyle: TextStyle(fontWeight: FontWeight.bold),
+        backgroundColor: primaryGreen,
+      ),
+    );
+  }
+
+  Widget _buildSidebarItem({
+    required IconData icon,
+    required String label,
+    required int index,
+    required VoidCallback onTap,
+  }) {
+    final bool isSelected = selectedTabIndex == index;
+
+    return StatefulBuilder(
+      builder: (context, setInnerState) {
+        bool isHovered = false;
+        return MouseRegion(
+          onEnter: (_) => setInnerState(() => isHovered = true),
+          onExit: (_) => setInnerState(() => isHovered = false),
+          child: GestureDetector(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: Duration(milliseconds: 180),
+              padding: EdgeInsets.symmetric(vertical: 14, horizontal: 18),
+              margin: EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+              decoration: BoxDecoration(
+                color: isSelected || isHovered ? Colors.white.withOpacity(0.12) : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(icon, color: Colors.white),
+                  SizedBox(width: 12),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// --------------------------- Calendar Tab (your existing) ---------------------------
+class CalendarTab extends StatefulWidget {
+  @override
+  State<CalendarTab> createState() => _CalendarTabState();
+}
+
+class _CalendarTabState extends State<CalendarTab> {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  bool loading = true;
+  List<Map<String, dynamic>> rows = []; // {dateStr, data, dateObj}
+  String filterMode = 'all'; // 'all', 'available', 'booked'
+  DateTime? filterStart;
+  DateTime? filterEnd;
+
+  @override
+  void initState() {
+    super.initState();
+    loadCalendar();
+  }
+
+  Future<void> loadCalendar({bool forceUpdatePastAvailable = true}) async {
+    setState(() {
+      loading = true;
+    });
+
+    try {
+      final snapshot = await _db.collection('Availablity').get();
+      final now = DateTime.now();
+      final todayStr = DateFormat('yyyy-MM-dd').format(now);
+      List<Map<String, dynamic>> temp = [];
+
+      // We'll collect writes for converting past Available -> Unavailable.
+      WriteBatch? batch;
+      if (forceUpdatePastAvailable) batch = _db.batch();
+
+      for (var doc in snapshot.docs) {
+        final dateStr = doc.id;
+        DateTime? dateObj;
+        try {
+          dateObj = DateTime.parse(dateStr);
+        } catch (e) {
+          // skip invalid
+          continue;
+        }
+
+        final data = doc.data();
+        final bool isPastDate = DateTime(dateObj.year, dateObj.month, dateObj.day)
+            .isBefore(DateTime(now.year, now.month, now.day));
+        final bool isToday = dateStr == todayStr;
+        final nowHour = now.hour;
+
+        final amIsPast = isPastDate || (isToday && nowHour >= 12);
+        final pmIsPast = isPastDate || (isToday && nowHour >= 18);
+
+        // Convert only Available -> Unavailable (do NOT touch Booked)
+        if (forceUpdatePastAvailable) {
+          final amVal = (data['AM'] ?? '').toString();
+          final pmVal = (data['PM'] ?? '').toString();
+          final docRef = _db.collection('Availablity').doc(dateStr);
+
+          Map<String, dynamic> update = {};
+          if (amIsPast && amVal == 'Available') update['AM'] = 'Unavailable';
+          if (pmIsPast && pmVal == 'Available') update['PM'] = 'Unavailable';
+
+          if (update.isNotEmpty) {
+            batch!.update(docRef, update);
+          }
+        }
+
+        temp.add({'dateStr': dateStr, 'data': data, 'dateObj': dateObj});
+      }
+
+      // commit batch updates (if any)
+      if (batch != null) {
+        try {
+          await batch.commit();
+        } catch (e) {
+          // ignore if empty or commit fails
+        }
+      }
+
+      // REFRESH after potential updates
+      final refreshed = await _db.collection('Availablity').get();
+      temp = [];
+      for (var doc in refreshed.docs) {
+        final dateStr = doc.id;
+        DateTime? dateObj;
+        try {
+          dateObj = DateTime.parse(dateStr);
+        } catch (e) {
+          continue;
+        }
+        temp.add({'dateStr': dateStr, 'data': doc.data(), 'dateObj': dateObj});
+      }
+
+      // Sort by date ascending
+      temp.sort((a, b) => a['dateObj'].compareTo(b['dateObj']));
+
+      setState(() {
+        rows = temp;
+        loading = false;
+      });
+    } catch (e, st) {
+      print('Failed to load calendar: $e\n$st');
+      setState(() {
+        loading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to load calendar.')));
+    }
+  }
+
+  // toggle Available <-> Booked (don't toggle Unavailable)
+  Future<void> toggleSession(String dateStr, String session) async {
+    final docRef = _db.collection('Availablity').doc(dateStr);
+    final snap = await docRef.get();
+    if (!snap.exists) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Date not found.')));
+      return;
+    }
+    final data = snap.data() ?? {};
+    final current = (data[session] ?? '').toString();
+
+    if (current == 'Unavailable') {
+      // shouldn't be clickable
+      return;
+    }
+
+    final newStatus = current == 'Booked' ? 'Available' : 'Booked';
+
+    final confirm = await showConfirmDialog(
+      context,
+      'Change ${session == 'AM' ? 'Morning' : 'Evening'} on $dateStr to "$newStatus"?',
+    );
+    if (!confirm) return;
+
+    try {
+      await docRef.update({session: newStatus});
+      await loadCalendar(forceUpdatePastAvailable: false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Updated.')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to update.')));
+    }
+  }
+
+  // add specific date (pick date)
+  Future<void> addDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+
+    final dateStr = DateFormat('yyyy-MM-dd').format(picked);
+    final docRef = _db.collection('Availablity').doc(dateStr);
+    final snap = await docRef.get();
+    if (snap.exists) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Date already exists.')));
+      return;
+    }
+
+    try {
+      await docRef.set({'AM': 'Available', 'PM': 'Available'});
+      await loadCalendar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Date added.')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add date.')));
+    }
+  }
+
+  // remove specific date (pick date)
+  Future<void> removeDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+
+    final dateStr = DateFormat('yyyy-MM-dd').format(picked);
+    final confirm = await showConfirmDialog(context, 'Delete availability for $dateStr?');
+    if (!confirm) return;
+
+    try {
+      await _db.collection('Availablity').doc(dateStr).delete();
+      await loadCalendar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Date removed.')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove date.')));
+    }
+  }
+
+  // Add a full month (option to choose month or automatically next month)
+  Future<void> addFullMonth({DateTime? pickMonth}) async {
+    DateTime target;
+    if (pickMonth == null) {
+      final now = DateTime.now();
+      final nextMonth = DateTime(now.year, now.month + 1, 1);
+      target = nextMonth;
+      // confirm
+      final monthName = DateFormat('MMMM yyyy').format(target);
+      final confirm = await showConfirmDialog(context, 'Add full month $monthName?');
+      if (!confirm) return;
+    } else {
+      target = pickMonth;
+    }
+
+    final daysInMonth = DateTime(target.year, target.month + 1, 0).day;
+
+    // Show spinner and disable UI by setting loading true
+    setState(() => loading = true);
+
+    final batch = _db.batch();
+    int added = 0;
+    for (int d = 1; d <= daysInMonth; d++) {
+      final ds = DateTime(target.year, target.month, d);
+      final dateStr = DateFormat('yyyy-MM-dd').format(ds);
+      final docRef = _db.collection('Availablity').doc(dateStr);
+      final snap = await docRef.get();
+      if (!snap.exists) {
+        batch.set(docRef, {'AM': 'Available', 'PM': 'Available'});
+        added++;
+      }
+    }
+
+    try {
+      await batch.commit();
+      await loadCalendar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Added $added dates for ${DateFormat('MMMM yyyy').format(target)}.')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add month.')));
+      await loadCalendar(forceUpdatePastAvailable: false);
+    }
+  }
+
+  // Remove selected month (pick a date within month)
+  Future<void> removeSelectedMonth() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+
+    final monthName = DateFormat('MMMM yyyy').format(picked);
+    final confirm = await showConfirmDialog(context, 'Remove all dates in $monthName?');
+    if (!confirm) return;
+
+    setState(() => loading = true);
+
+    final daysInMonth = DateTime(picked.year, picked.month + 1, 0).day;
+    int removed = 0;
+    try {
+      for (int d = 1; d <= daysInMonth; d++) {
+        final dateStr = DateFormat('yyyy-MM-dd').format(DateTime(picked.year, picked.month, d));
+        final docRef = _db.collection('Availablity').doc(dateStr);
+        final snap = await docRef.get();
+        if (snap.exists) {
+          await docRef.delete();
+          removed++;
+        }
+      }
+      await loadCalendar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Removed $removed dates from $monthName.')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove month.')));
+      await loadCalendar(forceUpdatePastAvailable: false);
+    }
+  }
+
+  // Helper: confirm dialog
+  Future<bool> showConfirmDialog(BuildContext ctx, String message) async {
+    final res = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: Text('Confirm'),
+        content: Text(message),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('No')),
+          ElevatedButton(onPressed: () => Navigator.of(c).pop(true), child: Text('Yes')),
+        ],
+      ),
+    );
+    return res ?? false;
+  }
+
+  // Filter toggle
+  void setFilter(String mode) {
+    setState(() {
+      filterMode = mode;
+    });
+  }
+
+  // UI helpers
+  Color getButtonColor(String val) {
+    if (val == 'Booked') return Colors.red;
+    if (val == 'Available') return Colors.green;
+    return Colors.grey; // Unavailable or unknown
+  }
+
+  Widget buildRow(Map<String, dynamic> row) {
+    final dateStr = row['dateStr'] as String;
+    final data = row['data'] as Map<String, dynamic>;
+    final dateObj = row['dateObj'] as DateTime;
+    final dayName = DateFormat('EEEE').format(dateObj);
+    final formattedDate = DateFormat('dd-MMMM-yyyy').format(dateObj);
+
+    // filter Start/End if set
+    if (filterStart != null) {
+      final startOnly = DateTime(filterStart!.year, filterStart!.month, filterStart!.day);
+      if (dateObj.isBefore(startOnly)) return SizedBox.shrink();
+    }
+    if (filterEnd != null) {
+      final endOnly = DateTime(filterEnd!.year, filterEnd!.month, filterEnd!.day);
+      if (dateObj.isAfter(endOnly)) return SizedBox.shrink();
+    }
+
+    final amVal = (data['AM'] ?? 'Available').toString();
+    final pmVal = (data['PM'] ?? 'Available').toString();
+
+    // apply filterMode
+    if (filterMode == 'available') {
+      if (!(amVal == 'Available' || pmVal == 'Available')) return SizedBox.shrink();
+    } else if (filterMode == 'booked') {
+      if (!(amVal == 'Booked' || pmVal == 'Booked')) return SizedBox.shrink();
+    }
+
+    final isWeekend = ['Friday', 'Saturday', 'Sunday'].contains(dayName);
+
+    return Container(
+      margin: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+      decoration: BoxDecoration(
+        color: isWeekend ? Color(0xffe6f2e6) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 6)],
+      ),
+      child: ListTile(
+        contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        title: Text(formattedDate, style: TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(dayName),
+        trailing: Wrap(
+          spacing: 10,
+          children: [
+            ElevatedButton(
+              onPressed: amVal == 'Unavailable' ? null : () => toggleSession(dateStr, 'AM'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: getButtonColor(amVal),
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              ),
+              child: Text(amVal == '' ? 'Available' : amVal),
+            ),
+            ElevatedButton(
+              onPressed: pmVal == 'Unavailable' ? null : () => toggleSession(dateStr, 'PM'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: getButtonColor(pmVal),
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              ),
+              child: Text(pmVal == '' ? 'Available' : pmVal),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // pick filter dates
+  Future<void> pickFilterStart() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: filterStart ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+    setState(() => filterStart = picked);
+  }
+
+  Future<void> pickFilterEnd() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: filterEnd ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+    setState(() => filterEnd = picked);
+  }
+
+  void clearFilters() {
+    setState(() {
+      filterStart = null;
+      filterEnd = null;
+      filterMode = 'all';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.grey.shade50,
+      padding: EdgeInsets.all(16),
+      child: Column(
+        children: [
+          // Top controls row (filter, add/remove month/date)
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              ElevatedButton(onPressed: () => setFilter('available'), child: Text('🟩 Show Available Only')),
+              ElevatedButton(onPressed: () => setFilter('booked'), child: Text('🟥 Show Booked Only')),
+              ElevatedButton(onPressed: () async => await loadCalendar(), child: Text('🔄 Show All')),
+              SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: () async {
+                  await addFullMonth();
+                },
+                child: Row(children: [Text('📅 Add Full Month')]),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  await removeSelectedMonth();
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                child: Text('🗑️ Remove Month'),
+              ),
+              ElevatedButton(onPressed: addDate, child: Text('➕ Add Date')),
+              ElevatedButton(
+                onPressed: removeDate,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                child: Text('🗑️ Remove Date'),
+              ),
+            ],
+          ),
+
+          SizedBox(height: 12),
+
+          // Filter inputs
+          Row(
+            children: [
+              Text('From:', style: TextStyle(fontWeight: FontWeight.w600)),
+              SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: pickFilterStart,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                child: Text(filterStart == null ? 'Start date' : DateFormat('yyyy-MM-dd').format(filterStart!)),
+              ),
+              SizedBox(width: 12),
+              Text('To:', style: TextStyle(fontWeight: FontWeight.w600)),
+              SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: pickFilterEnd,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                child: Text(filterEnd == null ? 'End date' : DateFormat('yyyy-MM-dd').format(filterEnd!)),
+              ),
+              SizedBox(width: 12),
+              ElevatedButton(onPressed: () => loadCalendar(forceUpdatePastAvailable: true), child: Text('Filter')),
+              SizedBox(width: 8),
+              ElevatedButton(onPressed: clearFilters, style: ElevatedButton.styleFrom(backgroundColor: Colors.grey), child: Text('Clear')),
+            ],
+          ),
+
+          SizedBox(height: 12),
+
+          // list
+          Expanded(
+            child: loading
+                ? Center(child: CircularProgressIndicator())
+                : RefreshIndicator(
+              onRefresh: () => loadCalendar(forceUpdatePastAvailable: false),
+              child: rows.isEmpty
+                  ? ListView(
+                children: [Center(child: Padding(padding: EdgeInsets.all(18), child: Text('No dates found.')))],
+              )
+                  : ListView.builder(
+                itemCount: rows.length,
+                itemBuilder: (c, i) {
+                  final w = buildRow(rows[i]);
+                  if (w is SizedBox) {
+                    return SizedBox.shrink();
+                  }
+                  return w;
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// --------------------------- Booking Details Tab (NEW) ---------------------------
+class BookingDetailsTab extends StatefulWidget {
+  @override
+  State<BookingDetailsTab> createState() => _BookingDetailsTabState();
+}
+
+class _BookingDetailsTabState extends State<BookingDetailsTab> {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  bool loading = true;
+  List<Map<String, dynamic>> bookings = []; // {id, data}
+  DateTime? filterStart;
+  DateTime? filterEnd;
+
+  @override
+  void initState() {
+    super.initState();
+    loadBookings();
+  }
+
+  Future<void> loadBookings() async {
+    setState(() => loading = true);
+    try {
+      final snap = await _db.collection('Booking Details').get();
+      List<Map<String, dynamic>> tmp = [];
+      for (var doc in snap.docs) {
+        final d = doc.data();
+        DateTime? date;
+        try {
+          date = DateTime.parse((d['selectedDate'] ?? '').toString());
+        } catch (e) {
+          date = null;
+        }
+        tmp.add({'id': doc.id, 'data': d, 'dateObj': date});
+      }
+
+      // Sort by date ascending and morning first: sort by date then session (Morning before Evening)
+      tmp.sort((a, b) {
+        final da = a['dateObj'] as DateTime?;
+        final db_ = b['dateObj'] as DateTime?;
+        if (da == null && db_ == null) return 0;
+        if (da == null) return 1;
+        if (db_ == null) return -1;
+        final cmp = da.compareTo(db_);
+        if (cmp != 0) return cmp;
+        // same date => morning first
+        final sa = ((a['data']['selectedSession'] ?? '') as String).toLowerCase();
+        final sb = ((b['data']['selectedSession'] ?? '') as String).toLowerCase();
+        if (sa == sb) return 0;
+        if (sa.contains('morning') || sa == 'am') return -1;
+        return 1;
+      });
+
+      setState(() {
+        bookings = tmp;
+        loading = false;
+      });
+    } catch (e) {
+      print('Failed to load bookings: $e');
+      setState(() => loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to load bookings.')));
+    }
+  }
+
+  Future<void> openEditDialog(String id, Map<String, dynamic> data) async {
+    // Create controllers with existing values
+    final nameCtrl = TextEditingController(text: data['name'] ?? '');
+    final dateCtrl = TextEditingController(text: data['selectedDate'] ?? '');
+    String sessionVal = data['selectedSession'] ?? 'Morning';
+    final contactCtrl = TextEditingController(text: data['contact'] ?? '');
+    String acVal = data['ac'] ?? 'No';
+    final guestsCtrl = TextEditingController(text: (data['members'] ?? '').toString());
+    final totalCtrl = TextEditingController(text: (data['totalAmount'] ?? '').toString());
+    final advanceCtrl = TextEditingController(text: (data['advanceAmount'] ?? '').toString());
+    String remainingReceivedVal = data['remainingReceived'] ?? 'No';
+
+    final formKey = GlobalKey<FormState>();
+
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Edit Booking'),
+        content: SingleChildScrollView(
+          child: Form(
+            key: formKey,
+            child: Column(
+              children: [
+                TextFormField(controller: nameCtrl, decoration: InputDecoration(labelText: 'Name')),
+                SizedBox(height: 8),
+                TextFormField(
+                  controller: dateCtrl,
+                  readOnly: true,
+                  decoration: InputDecoration(labelText: 'Date'),
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: DateTime.tryParse(dateCtrl.text) ?? DateTime.now(),
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2100),
+                    );
+                    if (picked != null) dateCtrl.text = DateFormat('yyyy-MM-dd').format(picked);
+                  },
+                ),
+                SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: sessionVal,
+                  items: ['Morning', 'Evening'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                  onChanged: (v) => sessionVal = v ?? sessionVal,
+                  decoration: InputDecoration(labelText: 'Session'),
+                ),
+                SizedBox(height: 8),
+                TextFormField(controller: contactCtrl, decoration: InputDecoration(labelText: 'Contact')),
+                SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: acVal,
+                  items: ['Yes', 'No'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                  onChanged: (v) => acVal = v ?? acVal,
+                  decoration: InputDecoration(labelText: 'AC'),
+                ),
+                SizedBox(height: 8),
+                TextFormField(controller: guestsCtrl, decoration: InputDecoration(labelText: 'Guests'), keyboardType: TextInputType.number),
+                SizedBox(height: 8),
+                TextFormField(controller: totalCtrl, decoration: InputDecoration(labelText: 'Total Amount'), keyboardType: TextInputType.number),
+                SizedBox(height: 8),
+                TextFormField(controller: advanceCtrl, decoration: InputDecoration(labelText: 'Advance Amount'), keyboardType: TextInputType.number),
+                SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: remainingReceivedVal,
+                  items: ['Yes', 'No'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                  onChanged: (v) => remainingReceivedVal = v ?? remainingReceivedVal,
+                  decoration: InputDecoration(labelText: 'Remaining Received'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              // Save
+              final update = {
+                'name': nameCtrl.text.trim(),
+                'selectedDate': dateCtrl.text.trim(),
+                'selectedSession': sessionVal,
+                'contact': contactCtrl.text.trim(),
+                'ac': acVal,
+                'members': int.tryParse(guestsCtrl.text) ?? 0,
+                'totalAmount': int.tryParse(totalCtrl.text) ?? 0,
+                'advanceAmount': int.tryParse(advanceCtrl.text) ?? 0,
+                'remainingAmount': (int.tryParse(totalCtrl.text) ?? 0) - (int.tryParse(advanceCtrl.text) ?? 0),
+                'remainingReceived': remainingReceivedVal,
+              };
+              try {
+                await _db.collection('Booking Details').doc(id).update(update);
+                Navigator.of(c).pop(true);
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking updated.')));
+                await loadBookings();
+              } catch (e) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to update booking.')));
+              }
+            },
+            child: Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (res == true) {
+      await loadBookings();
+    }
+  }
+
+  Future<void> removeBooking(String id, Map<String, dynamic> data, {bool refundAdvance = false}) async {
+    final confirm = await showConfirmDialog(context, 'Are you sure you want to remove this booking?');
+    if (!confirm) return;
+
+    try {
+      // restore availability if necessary (make session available)
+      final date = data['selectedDate'] ?? '';
+      final session = (data['selectedSession'] ?? '').toString().toLowerCase();
+      final availabilityRef = _db.collection('Availablity').doc(date);
+      final snap = await availabilityRef.get();
+      if (snap.exists) {
+        final sessionField = (session.contains('morning') || session == 'am') ? 'AM' : 'PM';
+        // Only set to Available if it was Booked
+        final val = (snap.data()?[sessionField] ?? '').toString();
+        if (val == 'Booked') {
+          await availabilityRef.update({sessionField: 'Available'});
+        }
+      }
+
+      // Optionally track advance refund vs lost remaining in local storage logic - for analytics
+      // For simplicity here we update booking document before deleting (or record in a separate collection)
+      await _db.collection('Booking Details').doc(id).delete();
+
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking removed.')));
+      await loadBookings();
+    } catch (e) {
+      print('Failed to remove booking: $e');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove booking.')));
+    }
+  }
+
+  Future<void> cancelBooking(String id, Map<String, dynamic> data) async {
+    final confirm = await showConfirmDialog(context, 'Are you sure you want to cancel this booking?');
+    if (!confirm) return;
+
+    final refundAdvance = await showConfirmDialog(context, 'Was advance payment refunded to the party?');
+
+    try {
+      final date = data['selectedDate'] ?? '';
+      final session = (data['selectedSession'] ?? '').toString().toLowerCase();
+      final availabilityRef = _db.collection('Availablity').doc(date);
+
+      // Make session available again
+      final snap = await availabilityRef.get();
+      if (snap.exists) {
+        final sessionField = (session.contains('morning') || session == 'am') ? 'AM' : 'PM';
+        final val = (snap.data()?[sessionField] ?? '').toString();
+        if (val == 'Booked') {
+          await availabilityRef.update({sessionField: 'Available'});
+        }
+      }
+
+      // Update booking status to Cancelled
+      await _db.collection('Booking Details').doc(id).update({
+        'Status': 'Cancelled',
+        'ReviewStatus': 'Cancelled',
+      });
+
+      // NOTE: analytics adjustments like refunded advance or lost remaining were handled in AdminPanel.html by localStorage.
+      // If desired, we can create a 'CancelledAnalytics' doc to track refunded/lost amounts.
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking cancelled.')));
+      await loadBookings();
+    } catch (e) {
+      print('Failed to cancel booking: $e');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to cancel booking.')));
+    }
+  }
+
+  Future<bool> showConfirmDialog(BuildContext ctx, String message) async {
+    final res = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: Text('Confirm'),
+        content: Text(message),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('No')),
+          ElevatedButton(onPressed: () => Navigator.of(c).pop(true), child: Text('Yes')),
+        ],
+      ),
+    );
+    return res ?? false;
+  }
+
+  Widget bookingRow(Map<String, dynamic> b) {
+    final id = b['id'] as String;
+    final data = Map<String, dynamic>.from(b['data'] ?? {});
+    final dateObj = b['dateObj'] as DateTime?;
+    final dateStr = data['selectedDate'] ?? 'Unknown';
+    final session = data['selectedSession'] ?? '';
+    final status = data['Status'] ?? 'Approved';
+
+    // filter by date range if set
+    if (filterStart != null && dateObj != null) {
+      final startOnly = DateTime(filterStart!.year, filterStart!.month, filterStart!.day);
+      if (dateObj.isBefore(startOnly)) return SizedBox.shrink();
+    }
+    if (filterEnd != null && dateObj != null) {
+      final endOnly = DateTime(filterEnd!.year, filterEnd!.month, filterEnd!.day);
+      if (dateObj.isAfter(endOnly)) return SizedBox.shrink();
+    }
+
+    final cancelled = status == 'Cancelled';
+
+    return Container(
+      margin: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+      decoration: BoxDecoration(
+        color: cancelled ? Colors.grey.shade100 : Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 6)],
+      ),
+      child: ListTile(
+        title: Text('${data['name'] ?? 'Unknown'} — ${dateStr} (${session})',
+            style: TextStyle(
+                fontWeight: FontWeight.bold,
+                decoration: cancelled ? TextDecoration.lineThrough : null,
+                color: cancelled ? Colors.grey : null)),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(height: 6),
+            Text('Contact: ${data['contact'] ?? '-'} • Guests: ${data['members'] ?? '-'}'),
+            Text('Total: Rs. ${data['totalAmount'] ?? 0} • Advance: Rs. ${data['advanceAmount'] ?? 0}'),
+            SizedBox(height: 6),
+          ],
+        ),
+        trailing: Wrap(
+          spacing: 6,
+          children: [
+            // Edit
+            ElevatedButton(
+              onPressed: cancelled ? null : () => openEditDialog(id, data),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
+              child: Text('Edit'),
+            ),
+
+            // Cancel (disabled if already cancelled)
+            ElevatedButton(
+              onPressed: cancelled ? null : () => cancelBooking(id, data),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+              child: Text('Cancel'),
+            ),
+
+            // Remove (always available)
+            ElevatedButton(
+              onPressed: () async {
+                final refund = await showConfirmDialog(context, 'Refund advance amount to party?');
+                await removeBooking(id, data, refundAdvance: refund);
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              child: Text('Remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> pickFilterStart() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: filterStart ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+    setState(() => filterStart = picked);
+  }
+
+  Future<void> pickFilterEnd() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: filterEnd ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null) return;
+    setState(() => filterEnd = picked);
+  }
+
+  void clearFilters() {
+    setState(() {
+      filterStart = null;
+      filterEnd = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.grey.shade50,
+      padding: EdgeInsets.all(16),
+      child: Column(
+        children: [
+          // Filters and actions
+          Row(
+            children: [
+              ElevatedButton(
+                onPressed: pickFilterStart,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                child: Text(filterStart == null ? 'Start date' : DateFormat('yyyy-MM-dd').format(filterStart!)),
+              ),
+              SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: pickFilterEnd,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                child: Text(filterEnd == null ? 'End date' : DateFormat('yyyy-MM-dd').format(filterEnd!)),
+              ),
+              SizedBox(width: 8),
+              ElevatedButton(onPressed: loadBookings, child: Text('Apply')),
+              SizedBox(width: 8),
+              ElevatedButton(onPressed: clearFilters, style: ElevatedButton.styleFrom(backgroundColor: Colors.grey), child: Text('Clear')),
+            ],
+          ),
+          SizedBox(height: 12),
+          Expanded(
+            child: loading
+                ? Center(child: CircularProgressIndicator())
+                : bookings.isEmpty
+                ? Center(child: Text('No bookings found.'))
+                : RefreshIndicator(
+              onRefresh: loadBookings,
+              child: ListView.builder(
+                itemCount: bookings.length,
+                itemBuilder: (c, i) => bookingRow(bookings[i]),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// --------------------------- Analytics Tab ---------------------------
+class AnalyticsTab extends StatefulWidget {
+  @override
+  State<AnalyticsTab> createState() => _AnalyticsTabState();
+}
+
+class _AnalyticsTabState extends State<AnalyticsTab> {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  bool loading = true;
+
+  int totalBookings = 0;
+  int morningBookings = 0;
+  int eveningBookings = 0;
+  int acBookings = 0;
+  int nonAcBookings = 0;
+  int cancelledBookings = 0;
+  int uniqueBookingDays = 0;
+  int dailyRevenueAvg = 0;
+  int totalRevenue = 0;
+  int netRevenue = 0;
+
+  // For day-of-week bar: Mon..Sun counts in current month
+  List<int> dowCounts = List.filled(7, 0);
+
+  @override
+  void initState() {
+    super.initState();
+    loadAnalytics();
+  }
+
+  Future<void> loadAnalytics({DateTime? startFilter, DateTime? endFilter}) async {
+    setState(() => loading = true);
+
+    try {
+      final snapshot = await _db.collection('Booking Details').get();
+
+      int total = 0;
+      int morning = 0;
+      int evening = 0;
+      int ac = 0;
+      int nonAc = 0;
+      int cancelled = 0;
+      int revenue = 0;
+      int netRev = 0;
+      final Set<String> uniqueDates = {};
+      final Map<String, int> dateCounts = {}; // date -> count
+
+      // reset dowCounts for current month if no filters given use current month
+      dowCounts = List.filled(7, 0);
+      final now = DateTime.now();
+      final currentMonth = now.month;
+      final currentYear = now.year;
+
+      for (var doc in snapshot.docs) {
+        final data = doc.data();
+        final status = (data['Status'] ?? 'Approved').toString();
+        final dateStr = (data['selectedDate'] ?? '').toString();
+        if (dateStr.isEmpty) continue;
+
+        // Parse date safely
+        DateTime? dt;
+        try {
+          dt = DateTime.parse(dateStr);
+        } catch (e) {
+          continue;
+        }
+
+        // Optionally skip if outside filter range
+        if (startFilter != null && dt.isBefore(startFilter)) continue;
+        if (endFilter != null && dt.isAfter(endFilter)) continue;
+
+        if (status == 'Cancelled') {
+          cancelled++;
+          continue;
+        }
+
+        total++;
+
+        final session = (data['selectedSession'] ?? '').toString().toLowerCase();
+        final acVal = (data['ac'] ?? '').toString().toLowerCase();
+        final totalAmount = int.tryParse((data['totalAmount'] ?? 0).toString()) ?? 0;
+        final advanceAmount = int.tryParse((data['advanceAmount'] ?? 0).toString()) ?? 0;
+        final remainingAmount = int.tryParse((data['remainingAmount'] ?? 0).toString()) ?? 0;
+        final remainingReceived = (data['remainingReceived'] ?? 'No').toString().toLowerCase();
+
+        revenue += totalAmount;
+        netRev += advanceAmount;
+        if (remainingReceived == 'yes') netRev += remainingAmount;
+
+        // session counts
+        if (session.contains('morning') || session == 'am') morning++;
+        else evening++;
+
+        // ac counts
+        if (acVal == 'yes' || acVal == 'ac') ac++;
+        else nonAc++;
+
+        uniqueDates.add(dateStr);
+        dateCounts[dateStr] = (dateCounts[dateStr] ?? 0) + 1;
+
+        // If booking is in current month -> add to day-of-week counts
+        if (dt.month == currentMonth && dt.year == currentYear) {
+          int weekday = dt.weekday; // 1-Mon ... 7-Sun
+          dowCounts[weekday - 1] = dowCounts[weekday - 1] + 1;
+        }
+      }
+
+      final avgDailyRevenue = uniqueDates.isEmpty ? 0 : (revenue ~/ uniqueDates.length);
+
+      setState(() {
+        totalBookings = total;
+        morningBookings = morning;
+        eveningBookings = evening;
+        acBookings = ac;
+        nonAcBookings = nonAc;
+        cancelledBookings = cancelled;
+        uniqueBookingDays = uniqueDates.length;
+        dailyRevenueAvg = avgDailyRevenue;
+        totalRevenue = revenue;
+        netRevenue = netRev;
+        loading = false;
+      });
+    } catch (e) {
+      print('Failed to load analytics: $e');
+      setState(() => loading = false);
+    }
+  }
+
+  List<PieSeries<_PieData, String>> _buildPieSeries() {
+    return [
+      PieSeries<_PieData, String>(
+        dataSource: [
+          _PieData('Morning', morningBookings),
+          _PieData('Evening', eveningBookings),
+        ],
+        xValueMapper: (_PieData d, _) => d.label,
+        yValueMapper: (_PieData d, _) => d.value,
+        dataLabelMapper: (_PieData d, _) => d.label,
+        dataLabelSettings: DataLabelSettings(isVisible: false), // no numeric labels inside pie
+      ),
+    ];
+  }
+
+  List<PieSeries<_PieData, String>> _buildAcPieSeries() {
+    return [
+      PieSeries<_PieData, String>(
+        dataSource: [
+          _PieData('AC', acBookings),
+          _PieData('Non-AC', nonAcBookings),
+        ],
+        xValueMapper: (_PieData d, _) => d.label,
+        yValueMapper: (_PieData d, _) => d.value,
+        dataLabelSettings: DataLabelSettings(isVisible: false),
+      )
+    ];
+  }
+
+  List<ColumnSeries<_ChartData, String>> _buildDowSeries() {
+    final labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final data = List.generate(7, (i) => _ChartData(labels[i], dowCounts[i]));
+    return [
+      ColumnSeries<_ChartData, String>(
+        dataSource: data,
+        xValueMapper: (_ChartData d, _) => d.day,
+        yValueMapper: (_ChartData d, _) => d.count,
+        dataLabelSettings: DataLabelSettings(isVisible: true),
+      )
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.grey.shade50,
+      padding: EdgeInsets.all(18),
+      child: loading
+          ? Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+        child: Column(
+          children: [
+            // KPI cards
+            Wrap(
+              spacing: 18,
+              runSpacing: 18,
+              children: [
+                analyticsCard('Total Bookings', '$totalBookings'),
+                analyticsCard('Total Revenue', 'Rs. $totalRevenue'),
+                analyticsCard('Net Revenue', 'Rs. $netRevenue'),
+                analyticsCard('Avg Daily Revenue', 'Rs. $dailyRevenueAvg'),
+                analyticsCard('Unique Booking Days', '$uniqueBookingDays'),
+                analyticsCard('Morning Bookings', '$morningBookings'),
+                analyticsCard('Evening Bookings', '$eveningBookings'),
+                analyticsCard('AC Bookings', '$acBookings'),
+                analyticsCard('Non-AC Bookings', '$nonAcBookings'),
+                analyticsCard('Cancelled', '$cancelledBookings'),
+              ],
+            ),
+            SizedBox(height: 20),
+
+            // Charts row
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Pie charts column
+                Expanded(
+                  flex: 1,
+                  child: Column(
+                    children: [
+                      _bigCard(
+                        title: 'Session Distribution',
+                        child: SizedBox(
+                          height: 260,
+                          child: SfCircularChart(
+                            legend: Legend(isVisible: true),
+                            series: _buildPieSeries(),
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: 14),
+                      _bigCard(
+                        title: 'AC vs Non-AC',
+                        child: SizedBox(
+                          height: 260,
+                          child: SfCircularChart(
+                            legend: Legend(isVisible: true),
+                            series: _buildAcPieSeries(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(width: 18),
+
+                // Bar chart (dow)
+                Expanded(
+                  flex: 1,
+                  child: _bigCard(
+                    title: 'Bookings by Day of Week (current month)',
+                    child: SizedBox(
+                      height: 540,
+                      child: SfCartesianChart(
+                        primaryXAxis: CategoryAxis(),
+                        primaryYAxis: NumericAxis(),
+                        tooltipBehavior: TooltipBehavior(enable: true),
+                        series: _buildDowSeries(),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget analyticsCard(String title, String value) {
+    return Container(
+      width: 260,
+      padding: EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 8)],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, style: TextStyle(color: Colors.grey.shade600)),
+        SizedBox(height: 10),
+        Text(value,
+            style: TextStyle(
+                fontSize: 20, fontWeight: FontWeight.bold, color: Color(0xFF007F3E))),
+      ]),
+    );
+  }
+
+  Widget _bigCard({required String title, required Widget child}) {
+    return Container(
+      padding: EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 10)],
+      ),
+      child: Column(
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(title, style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+/// --------------------------- Helper Data Models ---------------------------
+class _PieData {
+  final String label;
+  final int value;
+  _PieData(this.label, this.value);
+}
+
+class _ChartData {
+  final String day;
+  final int count;
+  _ChartData(this.day, this.count);
+}
+
+
+class ManualBookingsTab extends StatefulWidget {
+  @override
+  _ManualBookingsTabState createState() => _ManualBookingsTabState();
+}
+
+class _ManualBookingsTabState extends State<ManualBookingsTab> {
+  final _formKey = GlobalKey<FormState>();
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final Color primaryGreen = Color(0xFF007F3E);
+
+  final nameController = TextEditingController();
+  final contactController = TextEditingController();
+  final cnicController = TextEditingController();
+  final guestsController = TextEditingController();
+  final totalAmountController = TextEditingController();
+  final advanceAmountController = TextEditingController();
+  final remainingAmountController = TextEditingController();
+
+  String selectedDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
+  String selectedSession = 'Morning';
+  String selectedAC = 'No';
+  bool isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    advanceAmountController.addListener(_calculateRemaining);
+    totalAmountController.addListener(_calculateRemaining);
+  }
+
+  @override
+  void dispose() {
+    advanceAmountController.removeListener(_calculateRemaining);
+    totalAmountController.removeListener(_calculateRemaining);
+    super.dispose();
+  }
+
+  void _calculateRemaining() {
+    final total = int.tryParse(totalAmountController.text) ?? 0;
+    final advance = int.tryParse(advanceAmountController.text) ?? 0;
+    final remaining = (total - advance).clamp(0, total);
+    remainingAmountController.text = remaining.toString();
+  }
+
+  Future<void> _selectDate(BuildContext context) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime.now(),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null && picked != DateTime.now()) {
+      setState(() {
+        selectedDate = DateFormat('yyyy-MM-dd').format(picked);
+      });
+    }
+  }
+
+  Future<void> _submitBooking() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Confirm Booking'),
+        content: Text('Are you sure you want to submit this booking?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('Submit'),
+            style: ElevatedButton.styleFrom(backgroundColor: primaryGreen),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final availabilityDoc = await _db.collection('Availablity').doc(selectedDate).get();
+      if (!availabilityDoc.exists) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Selected date is not available for booking')));
+        return;
+      }
+
+      final sessionField = selectedSession == 'Morning' ? 'AM' : 'PM';
+      final sessionStatus = availabilityDoc.data()?[sessionField] ?? 'Available';
+      if (sessionStatus != 'Available') {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Selected session is already booked')));
+        return;
+      }
+
+      final bookingData = {
+        'name': nameController.text.trim(),
+        'contact': contactController.text.trim(),
+        'cnic': cnicController.text.trim(),
+        'selectedDate': selectedDate,
+        'selectedSession': selectedSession,
+        'ac': selectedAC,
+        'members': int.tryParse(guestsController.text) ?? 0,
+        'totalAmount': int.tryParse(totalAmountController.text) ?? 0,
+        'advanceAmount': int.tryParse(advanceAmountController.text) ?? 0,
+        'remainingAmount': int.tryParse(remainingAmountController.text) ?? 0,
+        'remainingReceived': 'No',
+        'Status': 'Approved',
+        'ReviewStatus': 'Approved',
+        'advancePaid': int.tryParse(advanceAmountController.text) ?? 0 > 0,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+
+      await _db.collection('Booking Details').add(bookingData);
+
+      await _db.collection('Availablity').doc(selectedDate).update({
+        sessionField: 'Booked',
+      });
+
+      _formKey.currentState!.reset();
+      setState(() {
+        selectedDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
+        selectedSession = 'Morning';
+        selectedAC = 'No';
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking submitted successfully!')));
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to submit booking: $e')));
+    } finally {
+      setState(() => isLoading = false);
+    }
+  }
+
+  InputDecoration _inputDecoration(String label) => InputDecoration(
+    labelText: label,
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+    focusedBorder: OutlineInputBorder(
+      borderSide: BorderSide(color: primaryGreen, width: 2),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    contentPadding: EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final maxWidth = 600.0; // limit width on large screens
+
+    return Center(
+      child: Container(
+        padding: EdgeInsets.all(16),
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                Text(
+                  'Manual Booking Form',
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.bold,
+                    color: primaryGreen,
+                  ),
+                ),
+                SizedBox(height: 20),
+
+                // Name
+                TextFormField(
+                  controller: nameController,
+                  decoration: _inputDecoration('Name'),
+                  validator: (val) => (val == null || val.trim().isEmpty) ? 'Please enter name' : null,
+                  style: TextStyle(fontSize: 16),
+                ),
+                SizedBox(height: 10),
+
+                // Contact
+                TextFormField(
+                  controller: contactController,
+                  decoration: _inputDecoration('Contact Number'),
+                  keyboardType: TextInputType.phone,
+                  validator: (val) => (val == null || val.trim().isEmpty) ? 'Please enter contact number' : null,
+                  style: TextStyle(fontSize: 16),
+                ),
+                SizedBox(height: 10),
+
+                // CNIC
+                TextFormField(
+                  controller: cnicController,
+                  decoration: _inputDecoration('CNIC'),
+                  keyboardType: TextInputType.number,
+                  validator: (val) => (val == null || val.trim().isEmpty) ? 'Please enter CNIC' : null,
+                  style: TextStyle(fontSize: 16),
+                ),
+                SizedBox(height: 10),
+
+                // Booking Date picker
+                InkWell(
+                  onTap: () => _selectDate(context),
+                  child: InputDecorator(
+                    decoration: _inputDecoration('Booking Date'),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(selectedDate, style: TextStyle(fontSize: 16)),
+                        Icon(Icons.calendar_today, color: primaryGreen),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(height: 10),
+
+                // Session & AC in one row
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: selectedSession,
+                        decoration: _inputDecoration('Session'),
+                        items: ['Morning', 'Evening'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                        onChanged: (val) => setState(() => selectedSession = val!),
+                        validator: (val) => (val == null || val.isEmpty) ? 'Please select session' : null,
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: selectedAC,
+                        decoration: _inputDecoration('AC'),
+                        items: ['Yes', 'No'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                        onChanged: (val) => setState(() => selectedAC = val!),
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 10),
+
+                // Guests & Total Amount in one row
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: guestsController,
+                        decoration: _inputDecoration('Number of Guests'),
+                        keyboardType: TextInputType.number,
+                        validator: (val) => (val == null || val.isEmpty) ? 'Please enter guests' : null,
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        controller: totalAmountController,
+                        decoration: _inputDecoration('Total Amount (PKR)'),
+                        keyboardType: TextInputType.number,
+                        validator: (val) => (val == null || val.isEmpty) ? 'Please enter total amount' : null,
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 10),
+
+                // Advance & Remaining in one row (Remaining read-only)
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: advanceAmountController,
+                        decoration: _inputDecoration('Advance Amount (PKR)'),
+                        keyboardType: TextInputType.number,
+                        validator: (val) => (val == null || val.isEmpty) ? 'Please enter advance amount' : null,
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        controller: remainingAmountController,
+                        decoration: _inputDecoration('Remaining Amount (PKR)'),
+                        readOnly: true,
+                        style: TextStyle(fontSize: 16, color: Colors.grey[700]),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 24),
+
+                // Submit Button
+                isLoading
+                    ? CircularProgressIndicator()
+                    : ElevatedButton(
+                  onPressed: _submitBooking,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryGreen,
+                    padding: EdgeInsets.symmetric(horizontal: 48, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: Text('Submit Booking', style: TextStyle(fontSize: 18)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
